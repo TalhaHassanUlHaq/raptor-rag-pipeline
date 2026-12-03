@@ -1,0 +1,60 @@
+# part0.yaml -- Task 0.2 deliverable
+#
+# Hands-on exploration of the pgvector `vector(N)` type, packaged as a
+# Kubernetes-style Pod in the same format as the `pgvector_setup` walkthrough
+# (pgvector-mlflow.yaml). Run it with:
+#
+#     podman play kube part0.yaml
+#     podman logs part0-pgvector-explore-part0   # view the 4 command outputs
+#     podman play kube --down part0.yaml          # tear the pod down
+#
+# The pod runs a one-shot client container off the pgvector image (so `psql`
+# is on PATH) and reaches the already-running `northwind-pgvector` container
+# through the host's published port via `host.containers.internal:5432`. It
+# executes the four exploration commands as a single transaction-aware script
+# against the same `cs4603_vectordb` database Part 1 will use.
+#
+# The demo uses vector(3) for hands-on exploration. Part 1's production index
+# uses vector(1024) (the dimension of databricks-gte-large-en embeddings).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: part0-pgvector-explore
+spec:
+  # One-shot job: run the SQL once and stop. Do not restart on exit.
+  restartPolicy: Never
+  containers:
+    - name: part0
+      # Reuse the pgvector image purely as a psql client -- overriding `command`
+      # bypasses the postgres entrypoint, so no second database is started.
+      image: docker.io/pgvector/pgvector:pg18-trixie
+      env:
+        - name: PGPASSWORD
+          value: langchain!
+      command:
+        - /bin/sh
+        - -c
+        - |
+          # Reach the running northwind-pgvector via its published host port.
+          psql -h host.containers.internal -p 5432 \
+               -U langchain -d cs4603_vectordb -v ON_ERROR_STOP=1 <<'SQL'
+          -- 1. Create a table with a 3-D vector column.
+          CREATE TABLE documents (id serial PRIMARY KEY, label text, emb vector(3));
+
+          -- 2. Insert three hand-picked points as a single transaction:
+          --    two unit vectors along the axes plus one off-axis point.
+          BEGIN;
+          INSERT INTO documents (label, emb) VALUES ('x-axis',   '[1, 0, 0]');
+          INSERT INTO documents (label, emb) VALUES ('y-axis',   '[0, 1, 0]');
+          INSERT INTO documents (label, emb) VALUES ('off-axis', '[0.2, 0.1, 0.4]');
+          COMMIT;
+
+          -- 3. Inspect the schema -- confirm the emb column is vector(3).
+          \d documents
+
+          -- 4. Nearest neighbour to the query point by cosine distance (<=>).
+          SELECT label, emb <=> '[0.1, 0.2, 0.3]'::vector AS distance
+          FROM documents
+          ORDER BY distance
+          LIMIT 1;
+          SQL
